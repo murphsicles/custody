@@ -1,0 +1,15 @@
+// Auto-converted from /tmp/overlay-broadcast/crates/custody/src/error.rs
+
+use thiserror::Error;
+/// Errors from the custody layer.
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum CustodyError {
+ BadParams,
+ InsufficientShares,
+ BadShare,
+ BadCommitment,
+ Signing,
+ Revoked,
+ Random,
+}
+

@@ -1,0 +1,92 @@
+// Auto-converted from /tmp/overlay-broadcast/crates/custody/src/paillier.rs
+
+use error::CustodyError;
+use num_bigint_dig::{ BigUint, ModInverse, RandBigInt, RandPrime };
+use num_integer::Integer;
+use rand::rngs::OsRng;
+/// A Paillier public key(`n` and the precomputed `n²`).
+#[derive(Clone, Debug)]
+pub struct PaillierPublic {
+ n: BigUint,
+ nn: BigUint,
+}
+
+/// A Paillier keypair; only the holder can decrypt.
+#[derive(Clone, Debug)]
+pub struct PaillierPrivate {
+ public: PaillierPublic,
+ lambda: BigUint,
+ mu: BigUint,
+}
+
+impl PaillierPublic {
+ pub fn modulus(&self) -> &BigUint {
+ &self.n
+ }
+ 
+ pub fn modulus_squared(&self) -> &BigUint {
+ &self.nn
+ }
+ 
+ pub fn random_nonce(&self) -> Result<BigUint, CustodyError> {
+ let mut rng = OsRng;
+ let zero = BigUint::from(0u8);
+ for _ in 0 .. 16u8 { let candidate = rng.gen_biguint_below(&self.n); if candidate != zero { return Ok(candidate); } }
+ Err(CustodyError::Random)
+ }
+ 
+ pub fn encrypt_with(&self, m: &BigUint, r: &BigUint) -> BigUint {
+ let one = BigUint::from(1u8);
+ let gm = (&one + m * &self.n) % &self.nn;
+ let rn = r.modpow(&self.n, &self.nn);
+ (gm * rn) % &self.nn
+ }
+ 
+ pub fn encrypt(&self, m: &BigUint) -> Result<BigUint, CustodyError> {
+ let r = self.random_nonce() ?;
+ Ok(self.encrypt_with(m, &r))
+ }
+ 
+ pub fn add(&self, c1: &BigUint, c2: &BigUint) -> BigUint {
+ (c1 * c2) % &self.nn
+ }
+ 
+ pub fn mul_const(&self, c: &BigUint, k: &BigUint) -> BigUint {
+ c.modpow(k, &self.nn)
+ }
+ 
+}
+
+impl PaillierPrivate {
+ pub fn generate(modulus_bits: usize) -> Result<Self, CustodyError> {
+ if modulus_bits<768 { return Err(CustodyError::BadParams); }
+ let mut rng = OsRng;
+ let prime_bits = modulus_bits / 2;
+ let p = rng.gen_prime(prime_bits);
+ let mut q = rng.gen_prime(prime_bits);
+ while q == p { q = rng.gen_prime(prime_bits); }
+ let one = BigUint::from(1u8);
+ let n = &p *&q;
+ let nn = &n *&n;
+ let lambda = (&p - &one).lcm(&(&q - &one));
+ let mu = lambda.clone().mod_inverse(&n).and_then(| value | value.to_biguint()).ok_or(CustodyError::BadParams) ?;
+ Ok(Self { public: PaillierPublic { n, nn }, lambda, mu })
+ }
+ 
+ pub fn public(&self) -> &PaillierPublic {
+ &self.public
+ }
+ 
+ pub fn prove_modulus(&self) -> Result<modulusproof::ModulusProof, CustodyError> {
+ modulusproof::prove(&self.public.n, &self.lambda)
+ }
+ 
+ pub fn decrypt(&self, c: &BigUint) -> BigUint {
+ let one = BigUint::from(1u8);
+ let u = c.modpow(&self.lambda, &self.public.nn);
+ let l = (&u - &one) / &self.public.n;
+ (l * &self.mu) % &self.public.n
+ }
+ 
+}
+

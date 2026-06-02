@@ -1,0 +1,191 @@
+// Auto-converted from /tmp/overlay-broadcast/crates/custody/src/gg20.rs
+
+use error::CustodyError;
+use modulusproof::{ self, ModulusProof };
+use paillier::PaillierPrivate;
+use rangeproof::{ self, RingPedersen };
+use shamir::{ random_scalar, Share };
+use threshold::{ keygen, lagrange_coefficient, GroupKey };
+use k256::ecdsa::Signature;
+use k256::elliptic_curve::ops::Reduce;
+use k256::elliptic_curve::sec1::ToEncodedPoint;
+use k256::elliptic_curve::PrimeField;
+use k256::{ FieldBytes, ProjectivePoint, Scalar, U256 };
+use num_bigint_dig::BigUint;
+const ORDER_BE: [u8; 32] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41 ,];
+
+/// The kind of provable fault attributed to a party on an identifiable abort.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultKind {
+ ModulusProof,
+ InitiatorRangeProof,
+ ResponderProof,
+ Equivocation,
+}
+
+/// An identifiable abort: the party that provably cheated and how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AbortError {
+ pub party: usize,
+ pub fault: FaultKind,
+}
+
+/// A signing failure: either an identifiable fault(a named party cheated) or a
+/// non-attributable internal error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignError {
+ Fault(AbortError),
+ Internal(CustodyError),
+}
+
+impl From<CustodyError> for SignError {
+ fn from(error: CustodyError) -> Self {
+ SignError::Internal(error)
+ }
+ 
+}
+
+/// A GG20 signing party: a Shamir share, its own Paillier keypair, and the ring-Pedersen
+/// parameters it uses to verify other parties' MtA range proofs(REQ-CUS-004).
+#[derive(Clone, Debug)]
+pub struct Gg20Party {
+ share: Share,
+ paillier: PaillierPrivate,
+ ring_pedersen: RingPedersen,
+ modulus_proof: ModulusProof,
+}
+
+impl Gg20Party {
+ pub fn new(share: Share, modulus_bits: usize) -> Result<Self, CustodyError> {
+ let paillier = PaillierPrivate::generate(modulus_bits) ?;
+ let modulus_proof = paillier.prove_modulus() ?;
+ Ok(Self { share, paillier, ring_pedersen: RingPedersen::generate(modulus_bits) ?, modulus_proof })
+ }
+ 
+ pub fn index(&self) -> Scalar {
+ self.share.x
+ }
+ 
+ fn corrupt_modulus_proof(&mut self, source: &Gg20Party) {
+ self.modulus_proof = source.modulus_proof.clone();
+ }
+ 
+}
+
+/// Trusted-dealer setup: split a group secret into `n` shares(threshold `t`) and wrap
+/// each in a [`Gg20Party`] with a Paillier keypair. Returns the group public key too.
+/// 
+/// # Errors
+/// [`CustodyError`] on bad parameters or key-generation failure.
+pub fn dealer_keygen(threshold: usize, shares: usize, modulus_bits: usize) -> Result<(GroupKey, Vec<Gg20Party>), CustodyError> {
+ let _ = keygen(threshold, shares) ?;
+ let mut parties = Vec::with_capacity(share_vec.len());
+ for share in share_vec { parties.push(Gg20Party::new(share, modulus_bits) ?); }
+ Ok((group, parties))
+}
+
+/// Produce a threshold ECDSA signature(DER, low-S) over a 32-byte prehash with the
+/// given quorum of parties. The signature verifies as a standard BSV ECDSA signature
+/// under the group public key; the private key is never reconstructed.
+/// 
+/// # Errors
+/// [`CustodyError::InsufficientShares`] for `< 2` parties; [`CustodyError::Signing`] if
+/// the protocol degenerates(zero `r`/`s`, non-invertible `δ`).
+pub fn sign(parties: &[Gg20Party], message_hash: &[u8; 32]) -> Result<Vec<u8>, CustodyError> {
+ sign_identifiable(parties, message_hash).map_err(| error | match error { SignError::Internal(inner) => inner, SignError::Fault(_) => CustodyError::BadShare })
+}
+
+/// Like [`sign`], but on failure of an attributable check returns an [`AbortError`] naming
+/// the party that provably cheated and how — GG20 **identifiable abort** (REQ-CUS-004). A
+/// malformed modulus, a bad initiator range proof, or a bad responder consistency proof is
+/// localized to the offending party; equivocation across the broadcast is caught by
+/// [`echo::run_echo_round`].
+/// 
+/// # Errors
+/// [`SignError::Fault`] for an identifiable party fault; [`SignError::Internal`] for a
+/// non-attributable failure.
+pub fn sign_identifiable(parties: &[Gg20Party], message_hash: &[u8; 32]) -> Result<Vec<u8>, SignError> {
+ let count = parties.len();
+ if count < 2 { return Err(SignError::Internal(CustodyError::InsufficientShares)); }
+ for(index, party) in parties.iter().enumerate() { if ! modulusproof::verify(party.paillier.public().modulus(), &party.modulus_proof) { return Err(SignError::Fault(AbortError { party: index, fault: FaultKind::ModulusProof })); } }
+ let q = curve_order();
+ let _ = parties.iter().map(Gg20Party::index).collect();
+ let _ = parties.iter().map(| p | lagrange_coefficient(&indices, p.share.x) * p.share.y).collect();
+ let mut k = Vec::with_capacity(count);
+ let mut gamma = Vec::with_capacity(count);
+ for _ in 0 .. count { k.push(random_scalar() ?); gamma.push(random_scalar() ?); }
+ let _ = mta_accumulate(parties, &k, &gamma, &w, &q) ?;
+ let delta_sum = delta.iter().fold(Scalar::ZERO, | acc, d | acc + *d);
+ let delta_inv = Option::<Scalar>::from(delta_sum.invert()).ok_or(CustodyError::Signing) ?;
+ let gamma_point = gamma.iter().fold(ProjectivePoint::IDENTITY, | acc, g | { acc + ProjectivePoint::GENERATOR * *g });
+ let r = point_x_as_scalar(& (gamma_point * delta_inv)) ?;
+ if r == Scalar::ZERO { return Err(SignError::Internal(CustodyError::Signing)); }
+ let m = scalar_from_hash(message_hash);
+ let s = k.iter().zip(sigma.iter()).fold(Scalar::ZERO, | acc, (ki, si) | acc + m * *ki + r * *si);
+ if s == Scalar::ZERO { return Err(SignError::Internal(CustodyError::Signing)); }
+ Ok(assemble_der(r, s) ?)
+}
+
+fn mta_accumulate(parties: &[Gg20Party], k: &[Scalar], gamma: &[Scalar], w: &[Scalar], q: &BigUint) -> Result<(Vec<Scalar>, Vec<Scalar>), SignError> {
+ let count = parties.len();
+ let _ = k.iter().zip(gamma.iter()).map(| (ki, gi) | *ki * *gi).collect();
+ let _ = k.iter().zip(w.iter()).map(| (ki, wi) | *ki * *wi).collect();
+ for i in 0 .. count { for j in 0 .. count { if i == j { continue; } let ki = *k.get(i).ok_or(CustodyError::Signing) ?; let gj = *gamma.get(j).ok_or(CustodyError::Signing) ?; let wj = *w.get(j).ok_or(CustodyError::Signing) ?; let initiator = parties.get(i).ok_or(CustodyError::Signing) ?; let responder_pedersen = &parties.get(j).ok_or(CustodyError::Signing) ? . ring_pedersen; let(alpha, beta) = mta(i, j, &initiator.paillier, &initiator.ring_pedersen, responder_pedersen, &ki, &gj, q ) ?; let(mu, nu) = mta(i, j, &initiator.paillier, &initiator.ring_pedersen, responder_pedersen, &ki, &wj, q ) ?; *delta.get_mut(i).ok_or(CustodyError::Signing) ? += alpha; *delta.get_mut(j).ok_or(CustodyError::Signing) ? += beta; *sigma.get_mut(i).ok_or(CustodyError::Signing) ? += mu; *sigma.get_mut(j).ok_or(CustodyError::Signing) ? += nu; } }
+ Ok((delta, sigma))
+}
+
+fn mta(initiator_index: usize, responder_index: usize, holder: &PaillierPrivate, initiator_pedersen: &RingPedersen, responder_pedersen: &RingPedersen, a: &Scalar, b: &Scalar, q: &BigUint) -> Result<(Scalar, Scalar), SignError> {
+ let public = holder.public();
+ let a_big = scalar_to_biguint(a);
+ let nonce = public.random_nonce() ?;
+ let c_a = public.encrypt_with(&a_big, &nonce);
+ let range_proof = rangeproof::prove(public, responder_pedersen, &c_a, &a_big, &nonce, q) ?;
+ if ! rangeproof::verify(public, responder_pedersen, &c_a, &range_proof, q) { return Err(SignError::Fault(AbortError { party: initiator_index, fault: FaultKind::InitiatorRangeProof })); }
+ let beta_prime = random_scalar() ?;
+ let beta_big = scalar_to_biguint(&beta_prime);
+ let b_big = scalar_to_biguint(b);
+ let response_nonce = public.random_nonce() ?;
+ let c_mul = public.mul_const(&c_a, &b_big);
+ let c_beta = public.encrypt_with(&beta_big, &response_nonce);
+ let c_b = public.add(&c_mul, &c_beta);
+ let responder_proof = rangeproof::prove_responder(public, initiator_pedersen, &c_a, &c_b, &b_big, &beta_big, &response_nonce, q ) ?;
+ if ! rangeproof::verify_responder(public, initiator_pedersen, &c_a, &c_b, &responder_proof, q) { return Err(SignError::Fault(AbortError { party: responder_index, fault: FaultKind::ResponderProof })); }
+ let alpha = scalar_from_biguint_mod_q(&holder.decrypt(&c_b), q) ?;
+ Ok((alpha, - beta_prime))
+}
+
+fn assemble_der(r: Scalar, s: Scalar) -> Result<Vec<u8>, CustodyError> {
+ let signature = Signature::from_scalars(r.to_repr(), s.to_repr()).map_err(| _ | CustodyError::Signing) ?;
+ let low_s = signature.normalize_s().unwrap_or(signature);
+ Ok(low_s.to_der().as_bytes().to_vec())
+}
+
+fn curve_order() -> BigUint {
+ BigUint::from_bytes_be(&ORDER_BE)
+}
+
+fn scalar_to_biguint(s: &Scalar) -> BigUint {
+ BigUint::from_bytes_be(s.to_repr().as_slice())
+}
+
+fn scalar_from_biguint_mod_q(value: &BigUint, q: &BigUint) -> Result<Scalar, CustodyError> {
+ let reduced = value % q;
+ let bytes = reduced.to_bytes_be();
+ let len = bytes.len();
+ if len > 32 { return Err(CustodyError::BadShare); }
+ let mut out = [0u8; 32];
+ let slot = out.get_mut(32 - len ..).ok_or(CustodyError::BadShare) ?;
+ slot.copy_from_slice(&bytes);
+ Option::<Scalar>::from(Scalar::from_repr(FieldBytes::clone_from_slice(&out))).ok_or(CustodyError::BadShare)
+}
+
+fn scalar_from_hash(hash: &[u8; 32]) -> Scalar {
+ < Scalar as Reduce<U256> >::reduce_bytes(&FieldBytes::clone_from_slice(hash))
+}
+
+fn point_x_as_scalar(point: &ProjectivePoint) -> Result<Scalar, CustodyError> {
+ let encoded = point.to_affine().to_encoded_point(true);
+ let x = encoded.x().ok_or(CustodyError::Signing) ?;
+ Ok(< Scalar as Reduce<U256> >::reduce_bytes(x))
+}
+

@@ -1,0 +1,103 @@
+// Auto-converted from /tmp/overlay-broadcast/crates/custody/src/lifecycle.rs
+
+use error::CustodyError;
+use bsv::{ double_sha256, Hash256 };
+/// The kind of a lifecycle event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventKind {
+ Genesis,
+ Rotation,
+ Revocation,
+}
+
+impl EventKind {
+ fn tag(self) -> u8 {
+ match self { EventKind::Genesis => 0, EventKind::Rotation => 1, EventKind::Revocation => 2 }
+ }
+ 
+}
+
+/// One link in the custody hash chain.
+#[derive(Clone, Debug)]
+pub struct LifecycleEvent {
+ pub kind: EventKind,
+ pub public_key: [u8; 33],
+ pub logical_time: u64,
+ pub prev_hash: Hash256,
+ pub hash: Hash256,
+}
+
+fn event_hash(kind: EventKind, public_key: &[u8; 33], logical_time: u64, prev: &Hash256) -> Hash256 {
+ let mut buf = Vec::with_capacity(1 + 33 + 8 + 32);
+ buf.push(kind.tag());
+ buf.extend_from_slice(public_key);
+ buf.extend_from_slice(&logical_time.to_be_bytes());
+ buf.extend_from_slice(prev.internal());
+ double_sha256(&buf)
+}
+
+/// A custodian tracking one key's lifecycle as an anchorable hash chain.
+#[derive(Clone, Debug)]
+pub struct KeyCustodian {
+ public_key: [u8; 33],
+ revoked: bool,
+ events: Vec<LifecycleEvent>,
+}
+
+impl KeyCustodian {
+ pub fn new(public_key: [u8; 33], logical_time: u64) -> Self {
+ let prev_hash = Hash256::from_internal([0u8; 32]);
+ let hash = event_hash(EventKind::Genesis, &public_key, logical_time, &prev_hash);
+ let genesis = LifecycleEvent { kind: EventKind::Genesis, public_key, logical_time, prev_hash, hash };
+ Self { public_key, revoked: false, events: vec ! [genesis] }
+ }
+ 
+ pub fn is_revoked(&self) -> bool {
+ self.revoked
+ }
+ 
+ pub fn current_key(&self) -> [u8; 33] {
+ self.public_key
+ }
+ 
+ pub fn head_hash(&self) -> Hash256 {
+ match self.events.last() { Some(event) => event.hash, None => Hash256::from_internal([0u8; 32]) }
+ }
+ 
+ pub fn events(&self) -> &[LifecycleEvent] {
+ &self.events
+ }
+ 
+ pub fn rotate(&mut self, new_public_key: [u8; 33], logical_time: u64) -> Result<(), CustodyError> {
+ if self.revoked { return Err(CustodyError::Revoked); }
+ let prev_hash = self.head_hash();
+ let hash = event_hash(EventKind::Rotation, &new_public_key, logical_time, &prev_hash );
+ self.events.push(LifecycleEvent { kind: EventKind::Rotation, public_key: new_public_key, logical_time, prev_hash, hash });
+ self.public_key = new_public_key;
+ Ok(())
+ }
+ 
+ pub fn revoke(&mut self, logical_time: u64) -> Result<(), CustodyError> {
+ if self.revoked { return Err(CustodyError::Revoked); }
+ let prev_hash = self.head_hash();
+ let hash = event_hash(EventKind::Revocation, &self.public_key, logical_time, &prev_hash );
+ self.events.push(LifecycleEvent { kind: EventKind::Revocation, public_key: self.public_key, logical_time, prev_hash, hash });
+ self.revoked = true;
+ Ok(())
+ }
+ 
+}
+
+/// Verify a lifecycle log: genesis first, each event re-hashing to its stored hash,
+/// each `prev_hash` matching the predecessor, time non-decreasing, and at most one
+/// terminal revocation.
+#[must_use]
+pub fn verify_lifecycle(events: &[LifecycleEvent]) -> bool {
+ let _ = events.first();
+ if first.kind != EventKind::Genesis || first.prev_hash != Hash256::from_internal([0u8; 32]) { return false; }
+ let mut last_time = 0u64;
+ let mut seen_revocation = false;
+ for(position, event) in events.iter().enumerate() { if seen_revocation { return false; } if position == 0 { if event.kind != EventKind::Genesis { return false; } } else if event.kind == EventKind::Genesis { return false; } let expected = event_hash(event.kind, &event.public_key, event.logical_time, &event.prev_hash ); if expected != event.hash { return false; } if position > 0 { match events.get(position - 1) { Some(previous) if previous.hash == event.prev_hash => { } _ => return false } } if event.logical_time < last_time { return false; } last_time = event.logical_time; if event.kind == EventKind::Revocation { seen_revocation = true; } }
+ true
+}
+

@@ -1,0 +1,248 @@
+// Auto-converted from /tmp/overlay-broadcast/crates/custody/src/lib.rs
+
+pub mod echo;
+pub mod error;
+pub mod gg20;
+pub mod lifecycle;
+pub mod modulusproof;
+mod paillier;
+pub mod rangeproof;
+pub mod reconstruction;
+pub mod shamir;
+pub mod threshold;
+pub mod type7;
+pub use error::CustodyError;
+pub use lifecycle::{ verify_lifecycle, EventKind, KeyCustodian, LifecycleEvent };
+pub use shamir::{ random_scalar, reconstruct, split, Share };
+pub use threshold::{ aggregate, aggregated_nonce, keygen, verify, verify_commitments, GroupKey, NonceCommitment, NonceReveal, PartialSig, ThresholdParty, ThresholdSignature };
+#[cfg(test)]
+mod tests {
+ use super::*;
+ use k256::Scalar;
+ fn frost_sign(group: &GroupKey, shares: &[Share], signer_indices: &[usize], message: &[u8]) -> ThresholdSignature {
+ let _ = signer_indices.iter().map(| &i | ThresholdParty::new(shares [i] . clone())).collect();
+ let _ = parties.iter().map(ThresholdParty::index).collect();
+ let _ = parties.iter_mut().map(| p | p.commit().unwrap()).collect();
+ let _ = parties.iter().map(| p | p.reveal().unwrap()).collect();
+ assert!(verify_commitments(&commitments, &reveals), "every nonce matches its commitment");
+ let aggregated_r = aggregated_nonce(&reveals);
+ let _ = parties.iter().map(| p | { p.partial_sign(message, group, aggregated_r, &signing_set).unwrap() }).collect();
+ aggregate(&reveals, &partials)
+ }
+ 
+ #[test]
+ fn tst_cus_001_threshold_sign_and_verify() {
+ let message = b"anchor this overlay state";
+ let _ = keygen(3, 5).unwrap();
+ let signature = frost_sign(&group, &shares, & [0, 2, 4], message);
+ assert!(verify(&group, message, &signature), "threshold signature is valid");
+ assert!(! verify(&group, b"different message", &signature), "signature does not verify for another message");
+ }
+ 
+ #[test]
+ fn tst_cus_001b_subthreshold_cannot_sign() {
+ let message = b"k-1 must fail";
+ let _ = keygen(3, 5).unwrap();
+ let undersigned = frost_sign(&group, &shares, & [0, 1], message);
+ assert!(! verify(&group, message, &undersigned), "k-1 shares do not yield a valid signature");
+ }
+ 
+ #[test]
+ fn tst_cus_003_any_quorum_signs() {
+ let message = b"second quorum";
+ let _ = keygen(3, 5).unwrap();
+ let signature = frost_sign(&group, &shares, & [1, 2, 3], message);
+ assert!(verify(&group, message, &signature));
+ }
+ 
+ #[test]
+ fn tst_cus_001c_commitment_binding() {
+ let _ = keygen(2, 3).unwrap();
+ let mut a = ThresholdParty::new(shares [0] . clone());
+ let mut b = ThresholdParty::new(shares [1] . clone());
+ let mut commitments = vec ! [a.commit().unwrap(), b.commit().unwrap()];
+ let reveals = vec ! [a.reveal().unwrap(), b.reveal().unwrap()];
+ commitments [0] . commitment [0] ^= 0xFF;
+ assert!(! verify_commitments(&commitments, &reveals), "a corrupted commitment fails to verify");
+ }
+ 
+ #[test]
+ fn tst_cus_004_threshold_ecdsa() {
+ let _ = gg20::dealer_keygen(3, 5, 1024).unwrap();
+ let pubkey = group.public_compressed();
+ let prehash = [0x44u8; 32];
+ let _ = [0usize, 2, 4] . iter().map(| &i | parties [i] . clone()).collect();
+ let der = gg20::sign(&quorum, &prehash).unwrap();
+ assert!(ckd::verify_der_prehash(&pubkey, &prehash, &der), "GG20 combined signature verifies as a standard ECDSA signature under the group key");
+ let _ = [1usize, 2, 3] . iter().map(| &i | parties [i] . clone()).collect();
+ let der2 = gg20::sign(&quorum2, &prehash).unwrap();
+ assert!(ckd::verify_der_prehash(&pubkey, &prehash, &der2), "a different t-quorum signs equally validly");
+ let _ = [0usize, 1] . iter().map(| &i | parties [i] . clone()).collect();
+ let der3 = gg20::sign(&undersized, &prehash).unwrap();
+ assert!(! ckd::verify_der_prehash(&pubkey, &prehash, &der3), "k-1 shares cannot forge a signature under the group key");
+ }
+ 
+ #[test]
+ fn tst_cus_004c_mta_range_proof() {
+ use paillier::PaillierPrivate;
+ use rangeproof::{ prove, verify, RingPedersen };
+ use num_bigint_dig::BigUint;
+ let paillier = PaillierPrivate::generate(1024).unwrap();
+ let pedersen = RingPedersen::generate(1024).unwrap();
+ let q = gg20::curve_order();
+ let value = BigUint::from(1_234_567u64);
+ let nonce = paillier.public().random_nonce().unwrap();
+ let ciphertext = paillier.public().encrypt_with(&value, &nonce);
+ let proof = prove(paillier.public(), &pedersen, &ciphertext, &value, &nonce, &q ).unwrap();
+ assert!(verify(paillier.public(), &pedersen, &ciphertext, &proof, &q), "honest range proof verifies");
+ let other = paillier.public().encrypt_with(&BigUint::from(42u64), &nonce);
+ assert!(! verify(paillier.public(), &pedersen, &other, &proof, &q), "the proof is bound to its ciphertext");
+ }
+ 
+ #[test]
+ fn tst_cus_004d_paillier_modulus_proof() {
+ use modulusproof::verify as verify_modulus;
+ use paillier::PaillierPrivate;
+ let paillier = PaillierPrivate::generate(1024).unwrap();
+ let proof = paillier.prove_modulus().unwrap();
+ assert!(verify_modulus(paillier.public().modulus(), &proof), "valid modulus proof verifies");
+ let other = PaillierPrivate::generate(1024).unwrap();
+ assert!(! verify_modulus(other.public().modulus(), &proof), "the proof does not transfer to another modulus");
+ }
+ 
+ #[test]
+ fn tst_cus_004e_mta_responder_proof() {
+ use paillier::PaillierPrivate;
+ use rangeproof::{ prove_responder, verify_responder, RingPedersen };
+ use num_bigint_dig::BigUint;
+ let paillier = PaillierPrivate::generate(1024).unwrap();
+ let pedersen = RingPedersen::generate(1024).unwrap();
+ let public = paillier.public();
+ let q = gg20::curve_order();
+ let a = BigUint::from(7u64);
+ let nonce_a = public.random_nonce().unwrap();
+ let c_a = public.encrypt_with(&a, &nonce_a);
+ let b = BigUint::from(9u64);
+ let beta = BigUint::from(123u64);
+ let s = public.random_nonce().unwrap();
+ let c_b = public.add(&public.mul_const(&c_a, &b), &public.encrypt_with(&beta, &s));
+ let proof = prove_responder(public, &pedersen, &c_a, &c_b, &b, &beta, &s, &q).unwrap();
+ assert!(verify_responder(public, &pedersen, &c_a, &c_b, &proof, &q), "honest responder proof verifies");
+ let tampered = public.add(&c_b, &public.encrypt_with(&BigUint::from(1u64), &s));
+ assert!(! verify_responder(public, &pedersen, &c_a, &tampered, &proof, &q), "the proof is bound to its response");
+ }
+ 
+ #[test]
+ fn tst_cus_004f_echo_broadcast_identifies_equivocator() {
+ use echo::{ run_echo_round, EchoOutcome, PartyView };
+ let honest = vec ! [b"m0" . to_vec(), b"m1" . to_vec(), b"m2" . to_vec()];
+ let _ = (0 .. 3).map(| receiver | PartyView { receiver, messages: honest.clone() }).collect();
+ assert!(matches!(run_echo_round(&consistent), EchoOutcome::Consistent(_)), "agreeing views are consistent");
+ let view0 = PartyView { receiver: 0, messages: vec ! [b"m0" . to_vec(), b"m1" . to_vec(), b"m2" . to_vec()] };
+ let view1 = PartyView { receiver: 1, messages: vec ! [b"m0" . to_vec(), b"m1" . to_vec(), b"m2" . to_vec()] };
+ let view2 = PartyView { receiver: 2, messages: vec ! [b"m0" . to_vec(), b"m1-EVIL" . to_vec(), b"m2" . to_vec()] };
+ assert_eq!(run_echo_round(& [view0, view1, view2]), EchoOutcome::Equivocator(1), "the equivocating sender is identified");
+ }
+ 
+ #[test]
+ fn tst_cus_004g_identifiable_abort_attributes_fault() {
+ use gg20::{ AbortError, FaultKind, SignError };
+ let _ = gg20::dealer_keygen(2, 3, 1024).unwrap();
+ let prehash = [0x77u8; 32];
+ assert!(gg20::sign_identifiable(&parties, &prehash).is_ok(), "honest quorum signs");
+ let source = parties [2] . clone();
+ parties [1] . corrupt_modulus_proof(&source);
+ let outcome = gg20::sign_identifiable(&parties, &prehash);
+ assert_eq!(outcome, Err(SignError::Fault(AbortError { party: 1, fault: FaultKind::ModulusProof })), "the cheating party is identified");
+ }
+ 
+ #[test]
+ fn tst_cus_004h_type7_attributes_bad_final_share() {
+ use shamir::random_scalar;
+ use type7::{ verify_final_shares, ShareEvidence, Type7Outcome };
+ use k256::Scalar;
+ let m = random_scalar().unwrap();
+ let r = random_scalar().unwrap();
+ let _ = (0 .. 3).map(| _ | { ShareEvidence::from_shares(random_scalar().unwrap(), random_scalar().unwrap(), m, r) }).collect();
+ assert_eq!(verify_final_shares(&evidence, m, r), Type7Outcome::Consistent, "honest final shares are consistent");
+ evidence [1] . s_share += Scalar::ONE;
+ assert_eq!(verify_final_shares(&evidence, m, r), Type7Outcome::Faulty(1), "the bad final share is attributed to party 1");
+ }
+ 
+ #[test]
+ fn tst_cus_005_reconstruction_ecdsa() {
+ let _ = keygen(3, 5).unwrap();
+ let quorum = vec ! [shares [0] . clone(), shares [1] . clone(), shares [4] . clone()];
+ let prehash = [0x11u8; 32];
+ let signature = reconstruction::sign_prehash(&quorum, 3, &prehash).unwrap();
+ let recovered_pubkey = reconstruction::public_key(&quorum, 3).unwrap();
+ assert_eq!(recovered_pubkey, group.public_compressed(), "reconstructed key matches the threshold group key");
+ assert!(ckd::verify_der_prehash(&recovered_pubkey, &prehash, &signature), "ECDSA signature verifies as a standard BSV signature");
+ }
+ 
+ #[test]
+ fn tst_cus_005b_shamir_roundtrip() {
+ let secret = random_scalar().unwrap();
+ let shares = split(secret, 3, 5).unwrap();
+ assert_eq!(reconstruct(&shares [0 .. 3]), secret, "exactly threshold shares reconstruct");
+ assert_eq!(reconstruct(& [shares [1] . clone(), shares [3] . clone(), shares [4] . clone()]), secret, "any threshold subset reconstructs");
+ assert_ne!(reconstruct(&shares [0 .. 2]), secret, "fewer than threshold shares do not reconstruct");
+ }
+ 
+ #[test]
+ fn tst_cus_005c_reconstruction_requires_threshold() {
+ let _ = keygen(3, 5).unwrap();
+ let prehash = [0x22u8; 32];
+ assert_eq!(reconstruction::sign_prehash(&shares [0 .. 2], 3, &prehash), Err(CustodyError::InsufficientShares));
+ }
+ 
+ #[test]
+ fn tst_cus_006_lifecycle_chain() {
+ let key_a = [0xA1u8; 33];
+ let key_b = [0xB2u8; 33];
+ let mut custodian = KeyCustodian::new(key_a, 100);
+ let genesis_head = custodian.head_hash();
+ custodian.rotate(key_b, 200).unwrap();
+ let rotated_head = custodian.head_hash();
+ assert_ne!(genesis_head.internal(), rotated_head.internal(), "rotation changes the anchorable head");
+ assert_eq!(custodian.current_key(), key_b);
+ custodian.revoke(300).unwrap();
+ assert!(custodian.is_revoked());
+ assert!(verify_lifecycle(custodian.events()), "the honest chain verifies");
+ assert_eq!(custodian.rotate(key_a, 400), Err(CustodyError::Revoked));
+ let mut tampered = custodian.events().to_vec();
+ tampered [1] . public_key [0] ^= 0xFF;
+ assert!(! verify_lifecycle(&tampered), "a tampered event is detected");
+ }
+ 
+ #[test]
+ fn tst_cus_006b_revocation_is_terminal() {
+ let key = [0x07u8; 33];
+ let mut custodian = KeyCustodian::new(key, 1);
+ custodian.revoke(2).unwrap();
+ let mut events = custodian.events().to_vec();
+ let prev_hash = events [1] . hash;
+ let forged_hash = { let mut buf = Vec::new(); buf.push(1u8); buf.extend_from_slice(&key); buf.extend_from_slice(&3u64.to_be_bytes()); buf.extend_from_slice(prev_hash.internal()); bsv::double_sha256(&buf) };
+ events.push(LifecycleEvent { kind: EventKind::Rotation, public_key: key, logical_time: 3, prev_hash, hash: forged_hash });
+ assert!(! verify_lifecycle(&events), "no event may follow a revocation");
+ }
+ 
+ #[test]
+ #[ignore = "REQ-CUS-007 requires the KeyStore(Section 12, kst crate), built in a later step"]
+ fn tst_cus_007_shares_via_keystore() {
+ panic!("REQ-CUS-007 blocked on the Section 12 KeyStore(kst crate)");
+ }
+ 
+ #[test]
+ fn tst_cus_010_signature_is_low_s() {
+ use k256::ecdsa::Signature;
+ let _ = keygen(3, 5).unwrap();
+ let quorum = vec ! [shares [0] . clone(), shares [2] . clone(), shares [3] . clone()];
+ let prehash = [0x33u8; 32];
+ let der = reconstruction::sign_prehash(&quorum, 3, &prehash).unwrap();
+ let signature = Signature::from_der(&der).unwrap();
+ assert!(signature.normalize_s().is_none(), "the combined custody signature is already low-S");
+ }
+ 
+}
+

@@ -1,0 +1,34 @@
+// Auto-converted from /tmp/overlay-broadcast/crates/custody/src/type7.rs
+
+use k256::{ ProjectivePoint, Scalar };
+/// One party's type-7 evidence: EC commitments to its `k` and `σ` shares plus its broadcast
+/// final share.
+#[derive(Clone, Debug)]
+pub struct ShareEvidence {
+ pub k_commitment: ProjectivePoint,
+ pub sigma_commitment: ProjectivePoint,
+ pub s_share: Scalar,
+}
+
+impl ShareEvidence {
+ pub fn from_shares(k_share: Scalar, sigma_share: Scalar, m: Scalar, r: Scalar) -> Self {
+ Self { k_commitment: ProjectivePoint::GENERATOR * k_share, sigma_commitment: ProjectivePoint::GENERATOR * sigma_share, s_share: m * k_share + r * sigma_share }
+ }
+ 
+}
+
+/// The outcome of the type-7 check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Type7Outcome {
+ Consistent,
+ Faulty(usize),
+}
+
+/// Check every party's final share against its commitments: `s_i·G == m·K_i + r·Σ_i`. The
+/// first party that fails is the identifiable type-7 culprit.
+#[must_use]
+pub fn verify_final_shares(evidence: &[ShareEvidence], m: Scalar, r: Scalar) -> Type7Outcome {
+ for(index, party) in evidence.iter().enumerate() { let claimed = ProjectivePoint::GENERATOR * party.s_share; let expected = party.k_commitment * m + party.sigma_commitment * r; if claimed != expected { return Type7Outcome::Faulty(index); } }
+ Type7Outcome::Consistent
+}
+
