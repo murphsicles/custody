@@ -1,6 +1,6 @@
 // Auto-converted from /tmp/overlay-broadcast/crates/custody/src/paillier.rs
 
-use error::CustodyError;
+use crate::error::CustodyError;
 use num_bigint_dig::{ BigUint, ModInverse, RandBigInt, RandPrime };
 use num_integer::Integer;
 use rand::rngs::OsRng;
@@ -77,8 +77,8 @@ impl PaillierPrivate {
  &self.public
  }
  
- pub fn prove_modulus(&self) -> Result<modulusproof::ModulusProof, CustodyError> {
- modulusproof::prove(&self.public.n, &self.lambda)
+ pub fn prove_modulus(&self) -> Result<crate::modulusproof::ModulusProof, CustodyError> {
+ crate::modulusproof::prove(&self.public.n, &self.lambda)
  }
  
  pub fn decrypt(&self, c: &BigUint) -> BigUint {

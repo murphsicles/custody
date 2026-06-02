@@ -1,6 +1,6 @@
 // Auto-converted from /tmp/overlay-broadcast/crates/custody/src/shamir.rs
 
-use error::CustodyError;
+use crate::error::CustodyError;
 use k256::elliptic_curve::PrimeField;
 use k256::{ FieldBytes, Scalar };
 use secmem::{ OsRandom, SecureRandom };

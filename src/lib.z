@@ -84,8 +84,8 @@ mod tests {
  
  #[test]
  fn tst_cus_004c_mta_range_proof() {
- use paillier::PaillierPrivate;
- use rangeproof::{ prove, verify, RingPedersen };
+ use crate::paillier::PaillierPrivate;
+ use crate::rangeproof::{ prove, verify, RingPedersen };
  use num_bigint_dig::BigUint;
  let paillier = PaillierPrivate::generate(1024).unwrap();
  let pedersen = RingPedersen::generate(1024).unwrap();
@@ -101,8 +101,8 @@ mod tests {
  
  #[test]
  fn tst_cus_004d_paillier_modulus_proof() {
- use modulusproof::verify as verify_modulus;
- use paillier::PaillierPrivate;
+ use crate::modulusproof::verify as verify_modulus;
+ use crate::paillier::PaillierPrivate;
  let paillier = PaillierPrivate::generate(1024).unwrap();
  let proof = paillier.prove_modulus().unwrap();
  assert!(verify_modulus(paillier.public().modulus(), &proof), "valid modulus proof verifies");
@@ -112,8 +112,8 @@ mod tests {
  
  #[test]
  fn tst_cus_004e_mta_responder_proof() {
- use paillier::PaillierPrivate;
- use rangeproof::{ prove_responder, verify_responder, RingPedersen };
+ use crate::paillier::PaillierPrivate;
+ use crate::rangeproof::{ prove_responder, verify_responder, RingPedersen };
  use num_bigint_dig::BigUint;
  let paillier = PaillierPrivate::generate(1024).unwrap();
  let pedersen = RingPedersen::generate(1024).unwrap();
@@ -134,7 +134,7 @@ mod tests {
  
  #[test]
  fn tst_cus_004f_echo_broadcast_identifies_equivocator() {
- use echo::{ run_echo_round, EchoOutcome, PartyView };
+ use crate::echo::{ run_echo_round, EchoOutcome, PartyView };
  let honest = vec ! [b"m0" . to_vec(), b"m1" . to_vec(), b"m2" . to_vec()];
  let _ = (0 .. 3).map(| receiver | PartyView { receiver, messages: honest.clone() }).collect();
  assert!(matches!(run_echo_round(&consistent), EchoOutcome::Consistent(_)), "agreeing views are consistent");
@@ -158,8 +158,8 @@ mod tests {
  
  #[test]
  fn tst_cus_004h_type7_attributes_bad_final_share() {
- use shamir::random_scalar;
- use type7::{ verify_final_shares, ShareEvidence, Type7Outcome };
+ use crate::shamir::random_scalar;
+ use crate::type7::{ verify_final_shares, ShareEvidence, Type7Outcome };
  use k256::Scalar;
  let m = random_scalar().unwrap();
  let r = random_scalar().unwrap();

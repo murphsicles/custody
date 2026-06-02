@@ -1,7 +1,7 @@
 // Auto-converted from /tmp/overlay-broadcast/crates/custody/src/rangeproof.rs
 
-use error::CustodyError;
-use paillier::PaillierPublic;
+use crate::error::CustodyError;
+use crate::paillier::PaillierPublic;
 use num_bigint_dig::{ BigUint, RandBigInt, RandPrime };
 use num_integer::Integer;
 use rand::rngs::OsRng;

@@ -1,6 +1,6 @@
 // Auto-converted from /tmp/overlay-broadcast/crates/custody/src/lifecycle.rs
 
-use error::CustodyError;
+use crate::error::CustodyError;
 use bsv::{ double_sha256, Hash256 };
 /// The kind of a lifecycle event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

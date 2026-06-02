@@ -1,6 +1,6 @@
 // Auto-converted from /tmp/overlay-broadcast/crates/custody/src/modulusproof.rs
 
-use error::CustodyError;
+use crate::error::CustodyError;
 use num_bigint_dig::{ BigUint, ModInverse };
 use sha2::{ Digest, Sha256 };
 const CHALLENGES: usize = 12;
